@@ -1,0 +1,7 @@
+CXX = g++
+CFLAGS = 
+CFILES = snes/spc.c snes/dsp.c snes/apu.c snes/cpu.c snes/dma.c snes/ppu.c snes/cart.c snes/input.c snes/statehandler.c snes/snes.c snes/snes_other.c zip/zip.c tracing.c main.c
+SDL2 = -DSDL2SUBDIR -I. -Llib -lmingw32 -lSDL2main -lSDL2
+
+task build
+	cmd $(CXX) -O3 -I./snes -I./zip -o lakesnes $(CFILES) $(SDL2) $(CFLAGS)

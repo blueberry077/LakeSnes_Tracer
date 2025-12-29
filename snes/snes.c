@@ -27,7 +27,7 @@ static uint8_t snes_rread(Snes* snes, uint32_t adr); // wrapped by read, to set 
 static int snes_getAccessTime(Snes* snes, uint32_t adr);
 
 Snes* snes_init(void) {
-  Snes* snes = malloc(sizeof(Snes));
+  Snes* snes = (Snes*)malloc(sizeof(Snes));
   snes->cpu = cpu_init(snes, snes_cpuRead, snes_cpuWrite, snes_cpuIdle);
   snes->apu = apu_init(snes);
   snes->dma = dma_init(snes);
@@ -438,6 +438,7 @@ static void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
 }
 
 static uint8_t snes_rread(Snes* snes, uint32_t adr) {
+  uint32_t save_addr = adr;
   uint8_t bank = adr >> 16;
   adr &= 0xffff;
   if(bank == 0x7e || bank == 0x7f) {
@@ -495,6 +496,46 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
   // write to cart
   cart_write(snes->cart, bank, adr, val);
 }
+
+// tracer
+
+uint32_t pc_to_HiRom(uint32_t pc) {
+  // map addresses to $C00000-$FFFFFF
+  uint32_t k = (pc >> 16) & 0xFF;
+  uint32_t b = pc & 0xFFFF;
+  if (k < 0x40) {
+    uint32_t ret = ((0xC0 + k) << 16) | b;
+    return ret;
+  }
+  if (k >= 0x40 && k < 0x7E) {
+    uint32_t ret = ((0xC0 + k - 0x40) << 16) | b;
+    return ret;
+  }
+  if ((k >= 0x80) && (k < 0xC0)) {
+    uint32_t ret = ((0xC0 + k - 0x80) << 16) | b;
+    return ret;
+  }
+  return pc;
+}
+
+uint32_t pc_to_LoRom(uint32_t pc) {
+  // map addresses to $808000-$FFFFFF
+  uint8_t k = (pc >> 16) & 0xFF;
+  uint32_t b = pc & 0xFFFF;
+  if (k < 0x7E) {
+    if (b >= 0x8000) {
+      return ((k + 0x80) << 16) | b;
+    }
+  }
+  return pc;
+}
+
+uint32_t pc_to_dummy(uint32_t pc)
+{
+  return pc;
+}
+
+// emu
 
 static int snes_getAccessTime(Snes* snes, uint32_t adr) {
   uint8_t bank = adr >> 16;

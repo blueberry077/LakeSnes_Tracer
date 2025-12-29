@@ -59,7 +59,17 @@ struct Snes {
   // misc
   bool fastMem;
   uint8_t openBus;
+  int headerpos;
+  uint8_t mapmode;
 };
+
+// tracer
+
+uint32_t pc_to_LoRom(uint32_t pc);
+uint32_t pc_to_HiRom(uint32_t pc);
+uint32_t pc_to_dummy(uint32_t pc);
+
+// emu
 
 Snes* snes_init(void);
 void snes_free(Snes* snes);

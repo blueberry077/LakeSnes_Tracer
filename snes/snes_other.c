@@ -47,10 +47,19 @@ typedef struct CartHeader {
 
 static void readHeader(const uint8_t* data, int length, int location, CartHeader* header);
 
+static int headerpos = 0;
+static int headerlocs[] = {
+  0x7fc0,
+  0x81c0,
+  0xffc0,
+  0x101c0,
+  0x40ffc0,
+  0x4101c0
+};
 bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
   // if smaller than smallest possible, don't load
   if(length < 0x8000) {
-    printf("Failed to load rom: rom to small (%d bytes)\n", length);
+    printf("Failed to load rom: rom too small (%d bytes)\n", length);
     return false;
   }
   // check headers
@@ -92,7 +101,7 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
     }
     newLength *= 2;
   }
-  uint8_t* newData = malloc(newLength);
+  uint8_t* newData = (uint8_t*)malloc(newLength);
   memcpy(newData, data, length);
   int test = 1;
   while(length != newLength) {
@@ -118,6 +127,9 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
   snes_reset(snes, true); // reset after loading
   snes->palTiming = headers[used].pal; // set region
   free(newData);
+  // get more infos
+  snes->mapmode = headers[used].type;
+  snes->headerpos = headerlocs[used];
   return true;
 }
 

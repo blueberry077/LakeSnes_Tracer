@@ -8,7 +8,6 @@
 #include "cpu.h"
 #include "statehandler.h"
 
-static uint8_t cpu_read(Cpu* cpu, uint32_t adr);
 static void cpu_write(Cpu* cpu, uint32_t adr, uint8_t val);
 static void cpu_idle(Cpu* cpu);
 static void cpu_idleWait(Cpu* cpu);
@@ -31,7 +30,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode);
 // addressing modes and opcode functions not declared, only used after defintions
 
 Cpu* cpu_init(void* mem, CpuReadHandler read, CpuWriteHandler write, CpuIdleHandler idle) {
-  Cpu* cpu = malloc(sizeof(Cpu));
+  Cpu* cpu = new Cpu();
   cpu->mem = mem;
   cpu->read = read;
   cpu->write = write;
@@ -40,7 +39,7 @@ Cpu* cpu_init(void* mem, CpuReadHandler read, CpuWriteHandler write, CpuIdleHand
 }
 
 void cpu_free(Cpu* cpu) {
-  free(cpu);
+  delete cpu;
 }
 
 void cpu_reset(Cpu* cpu, bool hard) {
@@ -132,7 +131,7 @@ void cpu_setIrq(Cpu* cpu, bool state) {
   cpu->irqWanted = state;
 }
 
-static uint8_t cpu_read(Cpu* cpu, uint32_t adr) {
+uint8_t cpu_read(Cpu* cpu, uint32_t adr) {
   return cpu->read(cpu->mem, adr);
 }
 
@@ -153,7 +152,8 @@ static void cpu_checkInt(Cpu* cpu) {
 }
 
 static uint8_t cpu_readOpcode(Cpu* cpu) {
-  return cpu_read(cpu, (cpu->k << 16) | cpu->pc++);
+  cpu->abs = (cpu->k << 16) | ((cpu->pc++) & 0xFFFF);
+  return cpu_read(cpu, cpu->abs);
 }
 
 static uint16_t cpu_readOpcodeWord(Cpu* cpu, bool intCheck) {
@@ -207,6 +207,27 @@ static void cpu_setZN(Cpu* cpu, uint16_t value, bool byte) {
 static void cpu_doBranch(Cpu* cpu, bool check) {
   if(!check) cpu_checkInt(cpu);
   uint8_t value = cpu_readOpcode(cpu);
+  
+  uint8_t op = cpu_read(cpu, (cpu->pc - 2) | (cpu->k << 16));
+  if (op != 0x80) {
+    // Add addresses before branch
+    CodeBlock cb0;
+    cb0.m = cpu->mf;
+    cb0.x = cpu->xf;
+    cb0.k = cpu->k;
+    cb0.ins = 0;
+    
+    // not taken
+    cb0.pc = cpu->map(cpu->pc | (cpu->k << 16));
+    cb0.type = 1;
+    cpu->addrlist[cb0.pc] = cb0;
+    
+    // taken
+    cb0.pc = cpu->map((uint16_t)(cpu->pc + (int8_t)value) | (cpu->k << 16));
+    cb0.type = 1;
+    cpu->addrlist[cb0.pc] = cb0;
+  }
+  
   if(check) {
     cpu_checkInt(cpu);
     cpu_idle(cpu); // taken branch: 1 extra cycle
@@ -793,7 +814,57 @@ static void cpu_trb(Cpu* cpu, uint32_t low, uint32_t high) {
   }
 }
 
+static int in_wram(uint32_t pc) {
+  uint8_t k = (pc >> 16) & 0xFF;
+  uint16_t p = pc & 0xFFFF;
+  if (k == 0x7E || k == 0x7F) {
+    return 1;
+  }
+  if (k < 0x40 || (k >= 80 && k < 0xC0)) {
+    if (p < 0x2000) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int addr_type = 0; // 0=NORMAL 1=ROUTINE
 static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
+  CodeBlock cb;
+  cb.m = cpu->mf;
+  cb.x = cpu->xf;
+  cb.k = cpu->k;
+  
+  cb.pc = cpu->map(cpu->abs);
+  uint8_t a = cpu_read(cpu, cpu->abs + 0);
+  uint8_t b = cpu_read(cpu, cpu->abs + 1);
+  uint8_t c = cpu_read(cpu, cpu->abs + 2);
+  uint8_t d = cpu_read(cpu, cpu->abs + 3);
+
+  cb.ins = (a << 24) | (b << 16) | (c << 8) | d;
+  cb.type = 1;
+  
+  if (in_wram(cb.pc)) {
+    cpu->WRAM_code.insert(cb);
+  } else {
+    // Check for different type
+    auto it0 = cpu->code.find(cb.pc);
+    if (it0 == cpu->code.end()) {
+      cpu->code[cb.pc] = cb;
+    }
+    else {
+      if (it0->second.type < cb.type) {
+        cpu->code[cb.pc] = cb;
+      }
+    }
+    // Check to remove from addrlist
+    auto it1 = cpu->addrlist.find(cb.pc);
+    if (it1 != cpu->addrlist.end()) {
+      cpu->addrlist.erase(cb.pc);
+    }
+  }
+  addr_type = 0;
+  
   switch(opcode) {
     case 0x00: { // brk imm(s)
       cpu_readOpcode(cpu);
@@ -908,6 +979,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x10: { // bpl rel
       cpu_doBranch(cpu, !cpu->n);
+      addr_type = 1;
       break;
     }
     case 0x11: { // ora idy(r)
@@ -1007,6 +1079,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu_idle(cpu);
       cpu_pushWord(cpu, cpu->pc - 1, true);
       cpu->pc = value;
+      addr_type = 1;
       break;
     }
     case 0x21: { // and idx
@@ -1023,6 +1096,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu_pushWord(cpu, cpu->pc - 1, true);
       cpu->pc = value;
       cpu->k = newK;
+      addr_type = 1;
       break;
     }
     case 0x23: { // and sr
@@ -1114,6 +1188,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x30: { // bmi rel
       cpu_doBranch(cpu, cpu->n);
+      addr_type = 1;
       break;
     }
     case 0x31: { // and idy(r)
@@ -1216,6 +1291,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu->pc = cpu_pullWord(cpu, false);
       cpu_checkInt(cpu);
       cpu->k = cpu_pullByte(cpu);
+      addr_type = 1;
       break;
     }
     case 0x41: { // eor idx
@@ -1308,6 +1384,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x4c: { // jmp abs
       cpu->pc = cpu_readOpcodeWord(cpu, true);
+      addr_type = 1;
       break;
     }
     case 0x4d: { // eor abs
@@ -1330,6 +1407,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x50: { // bvc rel
       cpu_doBranch(cpu, !cpu->v);
+      addr_type = 1;
       break;
     }
     case 0x51: { // eor idy(r)
@@ -1420,6 +1498,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu_checkInt(cpu);
       cpu->k = cpu_readOpcode(cpu);
       cpu->pc = value;
+      addr_type = 1;
       break;
     }
     case 0x5d: { // eor abx(r)
@@ -1446,6 +1525,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu->pc = cpu_pullWord(cpu, false) + 1;
       cpu_checkInt(cpu);
       cpu_idle(cpu);
+      addr_type = 1;
       break;
     }
     case 0x61: { // adc idx
@@ -1526,11 +1606,13 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu->pc = cpu_pullWord(cpu, false) + 1;
       cpu_checkInt(cpu);
       cpu->k = cpu_pullByte(cpu);
+      addr_type = 1;
       break;
     }
     case 0x6c: { // jmp ind
       uint16_t adr = cpu_readOpcodeWord(cpu, false);
       cpu->pc = cpu_readWord(cpu, adr, (adr + 1) & 0xffff, true);
+      addr_type = 1;
       break;
     }
     case 0x6d: { // adc abs
@@ -1553,6 +1635,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x70: { // bvs rel
       cpu_doBranch(cpu, cpu->v);
+      addr_type = 1;
       break;
     }
     case 0x71: { // adc idy(r)
@@ -1630,6 +1713,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       uint16_t adr = cpu_readOpcodeWord(cpu, false);
       cpu_idle(cpu);
       cpu->pc = cpu_readWord(cpu, (cpu->k << 16) | ((adr + cpu->x) & 0xffff), (cpu->k << 16) | ((adr + cpu->x + 1) & 0xffff), true);
+      addr_type = 1;
       break;
     }
     case 0x7d: { // adc abx(r)
@@ -1652,6 +1736,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x80: { // bra rel
       cpu_doBranch(cpu, true);
+      addr_type = 1;
       break;
     }
     case 0x81: { // sta idx
@@ -1664,6 +1749,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu->pc += (int16_t) cpu_readOpcodeWord(cpu, false);
       cpu_checkInt(cpu);
       cpu_idle(cpu);
+      addr_type = 1;
       break;
     }
     case 0x83: { // sta sr
@@ -1759,6 +1845,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0x90: { // bcc rel
       cpu_doBranch(cpu, !cpu->c);
+      addr_type = 1;
       break;
     }
     case 0x91: { // sta idy
@@ -1966,6 +2053,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0xb0: { // bcs rel
       cpu_doBranch(cpu, cpu->c);
+      addr_type = 1;
       break;
     }
     case 0xb1: { // lda idy(r)
@@ -2172,6 +2260,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0xd0: { // bne rel
       cpu_doBranch(cpu, !cpu->z);
+      addr_type = 1;
       break;
     }
     case 0xd1: { // cmp idy(r)
@@ -2248,6 +2337,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu->pc = cpu_readWord(cpu, adr, (adr + 1) & 0xffff, false);
       cpu_checkInt(cpu);
       cpu->k = cpu_read(cpu, (adr + 2) & 0xffff);
+      addr_type = 1;
       break;
     }
     case 0xdd: { // cmp abx(r)
@@ -2374,6 +2464,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
     }
     case 0xf0: { // beq rel
       cpu_doBranch(cpu, cpu->z);
+      addr_type = 1;
       break;
     }
     case 0xf1: { // sbc idy(r)
@@ -2454,6 +2545,7 @@ static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
       cpu_idle(cpu);
       uint16_t value = cpu_readWord(cpu, (cpu->k << 16) | ((adr + cpu->x) & 0xffff), (cpu->k << 16) | ((adr + cpu->x + 1) & 0xffff), true);
       cpu->pc = value;
+      addr_type = 1;
       break;
     }
     case 0xfd: { // sbc abx(r)
